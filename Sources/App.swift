@@ -15,11 +15,21 @@ final class PortStore: ObservableObject {
     var dev: [PortEntry] { entries.filter(\.isDev) }
     var other: [PortEntry] { entries.filter { !$0.isDev } }
 
+    private let live: Bool
+
     init() {
+        live = true
         refresh()
         timer = Timer.scheduledTimer(withTimeInterval: 4, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.refresh() }
         }
+    }
+
+    /// A store with fixed contents that never scans, for `--snapshot`.
+    init(fixed entries: [PortEntry], containerUsage: [String: Usage] = [:]) {
+        live = false
+        self.entries = entries
+        self.containerUsage = containerUsage
     }
 
     func usage(for entry: PortEntry) -> Usage? {
@@ -32,6 +42,7 @@ final class PortStore: ObservableObject {
     }
 
     func refresh() {
+        guard live else { return }
         queue.async {
             let found = Scanner.scan()
             DispatchQueue.main.async {
@@ -71,48 +82,75 @@ final class PortStore: ObservableObject {
     }
 }
 
+struct ColumnHeader: View {
+    @Environment(\.theme) private var theme
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text("port").frame(width: Metrics.portWidth, alignment: .leading)
+            Text("process")
+            Spacer(minLength: 4)
+            Text("cpu / mem").frame(width: Metrics.usageWidth, alignment: .trailing)
+            Color.clear.frame(width: Metrics.actionsWidth, height: 1)
+        }
+        .font(Mono.font(10))
+        .foregroundStyle(theme.muted)
+        .padding(.horizontal, Metrics.cellPadding)
+        .frame(height: Metrics.columnHeaderHeight)
+        .overlay(alignment: .bottom) { Rectangle().fill(theme.rule).frame(height: 1) }
+    }
+}
+
 struct PortRow: View {
-    static let height: CGFloat = 38
     let entry: PortEntry
+    let striped: Bool
     @EnvironmentObject var store: PortStore
+    @Environment(\.theme) private var theme
+    @State private var hovering = false
 
     var body: some View {
         HStack(spacing: 8) {
             Text(verbatim: ":\(entry.port)")
-                .font(.system(.body, design: .monospaced).weight(.semibold))
-                .frame(width: 62, alignment: .leading)
+                .font(Mono.font(12, .bold))
+                .frame(width: Metrics.portWidth, alignment: .leading)
             VStack(alignment: .leading, spacing: 1) {
-                HStack(spacing: 5) {
-                    Text(entry.title).lineLimit(1).truncationMode(.middle)
+                HStack(spacing: 6) {
+                    Text(entry.title).font(Mono.font(12)).lineLimit(1).truncationMode(.middle)
                     if entry.exposed {
-                        Text("LAN").font(.system(size: 9, weight: .semibold))
+                        Text("LAN").font(Mono.font(9, .bold))
+                            .foregroundStyle(Theme.orangeInk)
                             .padding(.horizontal, 4).padding(.vertical, 1)
-                            .background(.orange.opacity(0.25), in: Capsule())
+                            .background(Theme.orange, in: RoundedRectangle(cornerRadius: 2))
+                            .fixedSize()
                             .help("Listening on all network interfaces, not only this Mac")
                     }
                 }
-                Text(entry.subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                Text(entry.subtitle).font(Mono.font(10.5)).foregroundStyle(theme.muted).lineLimit(1)
             }
             Spacer(minLength: 4)
-            if let usage = store.usage(for: entry) {
-                VStack(alignment: .trailing, spacing: 1) {
-                    Text(usage.cpuText)
-                    Text(usage.memoryText)
+            VStack(alignment: .trailing, spacing: 1) {
+                if let usage = store.usage(for: entry) {
+                    Text(usage.cpuText).font(Mono.font(12))
+                    Text(usage.memoryText).font(Mono.font(10.5)).foregroundStyle(theme.muted)
                 }
-                .font(.caption).monospacedDigit().foregroundStyle(.secondary)
-                .frame(width: 56, alignment: .trailing)
-                .help("CPU (percent of one core) and memory")
             }
-            Button { NSWorkspace.shared.open(URL(string: "http://localhost:\(entry.port)")!) } label: {
-                Image(systemName: "safari")
-            }.help("Open http://localhost:\(String(entry.port))")
-            if entry.isDev {
-                Button { store.stop(entry) } label: { Image(systemName: "stop.circle") }
-                    .help(entry.container == nil ? "Stop this process" : "Stop this container")
+            .frame(width: Metrics.usageWidth, alignment: .trailing)
+            .help("CPU (percent of one core) and memory")
+            HStack(spacing: 8) {
+                TextLink(title: "open") { NSWorkspace.shared.open(URL(string: "http://localhost:\(entry.port)")!) }
+                    .help("Open http://localhost:\(String(entry.port))")
+                if entry.isDev {
+                    TextLink(title: "stop", warns: true) { store.stop(entry) }
+                        .help(entry.container == nil ? "Stop this process" : "Stop this container")
+                }
             }
+            .frame(width: Metrics.actionsWidth, alignment: .trailing)
         }
-        .buttonStyle(.borderless)
-        .frame(height: Self.height)
+        .padding(.horizontal, Metrics.cellPadding)
+        .frame(height: Metrics.rowHeight)
+        .background(hovering ? theme.hover : striped ? theme.stripe : .clear)
+        .contentShape(Rectangle())
+        .onHover { hovering = $0 }
         .help(entry.command)
         .contextMenu {
             Button("Copy localhost:\(String(entry.port))") {
@@ -131,16 +169,41 @@ struct PortRow: View {
     }
 }
 
+/// The column header and one row per port, to go inside a card.
+struct PortTable: View {
+    let entries: [PortEntry]
+    @Environment(\.theme) private var theme
+
+    var body: some View {
+        ColumnHeader()
+        if entries.isEmpty {
+            Text("Nothing is listening right now.")
+                .font(Mono.font(12)).foregroundStyle(theme.muted)
+                .padding(.horizontal, Metrics.cellPadding)
+                .frame(height: Metrics.rowHeight)
+        }
+        ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
+            PortRow(entry: entry, striped: index % 2 == 1)
+        }
+    }
+}
+
+/// An ASCII checkbox: `[x] Launch at login`.
 struct LoginToggle: View {
     @State private var enabled = SMAppService.mainApp.status == .enabled
 
     var body: some View {
-        Toggle("Launch at login", isOn: Binding(get: { enabled }, set: { wanted in
+        Button {
             do {
-                if wanted { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
+                if enabled { try SMAppService.mainApp.unregister() } else { try SMAppService.mainApp.register() }
             } catch {}
             enabled = SMAppService.mainApp.status == .enabled
-        })).toggleStyle(.checkbox)
+        } label: {
+            Text(verbatim: "[\(enabled ? "x" : " ")] Launch at login")
+                .font(Mono.font(11))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 }
 
@@ -151,69 +214,107 @@ struct CopyMarkdownButton: View {
     @State private var copied = false
 
     var body: some View {
-        Button(copied ? "Copied" : "Copy as Markdown") {
+        Button {
             var sections = [(title: "Dev ports", entries: store.dev)]
             if includeOther { sections.append((title: "Apps and system", entries: store.other)) }
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(Markdown.tables(sections, usage: store.usage(for:)), forType: .string)
             copied = true
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { copied = false }
+        } label: {
+            // Both labels are laid out, so the button keeps one width.
+            ZStack {
+                Text("Copy as Markdown").opacity(copied ? 0 : 1)
+                Text("Copied").opacity(copied ? 1 : 0)
+            }
         }
+        .buttonStyle(RaisedButtonStyle(primary: true))
         .disabled(store.entries.isEmpty)
     }
 }
 
 struct PortList: View {
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        PortPanel().environment(\.theme, .of(scheme))
+    }
+}
+
+struct PortPanel: View {
     @EnvironmentObject var store: PortStore
+    @Environment(\.theme) private var theme
     @AppStorage("showOther") private var showOther = false
-    private let headerHeight: CGFloat = 30
+    private let sectionGap: CGFloat = 8
+    private let toggleHeight: CGFloat = 24
+
+    private var otherTitle: String {
+        "\(showOther ? "▼" : "▶") Apps and system (\(store.other.count))"
+    }
 
     private var listHeight: CGFloat {
-        var h = headerHeight + CGFloat(max(store.dev.count, 1)) * PortRow.height
+        var h = Metrics.cardHeight(rows: max(store.dev.count, 1))
         if !store.other.isEmpty {
-            h += headerHeight + (showOther ? CGFloat(store.other.count) * PortRow.height : 0)
+            h += sectionGap + (showOther ? Metrics.cardHeight(rows: store.other.count) : toggleHeight)
         }
-        return min(h, 470)
+        return min(h, 480)
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    Text("Dev ports (\(store.dev.count))").font(.headline)
-                        .frame(height: headerHeight, alignment: .leading)
-                    if store.dev.isEmpty {
-                        Text("Nothing is listening right now.").foregroundStyle(.secondary)
-                            .frame(height: PortRow.height, alignment: .leading)
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline, spacing: 7) {
+                Rectangle().fill(Theme.signal).frame(width: 9, height: 9)
+                Text("portwatch").font(Mono.font(14, .bold))
+                Spacer()
+                Text(verbatim: "\(store.dev.count) dev · \(store.other.count) other")
+                    .font(Mono.font(10.5)).foregroundStyle(theme.muted)
+            }
+            .padding(.horizontal, Metrics.margin)
+            // No scroll bar: on Macs that always show one it takes a strip off the cards' right edge.
+            ScrollView(showsIndicators: false) {
+                VStack(alignment: .leading, spacing: sectionGap) {
+                    Card {
+                        Text(verbatim: "Dev ports (\(store.dev.count))")
+                    } content: {
+                        PortTable(entries: store.dev)
                     }
-                    ForEach(store.dev) { PortRow(entry: $0) }
                     if !store.other.isEmpty {
-                        Button { showOther.toggle() } label: {
-                            HStack(spacing: 5) {
-                                Image(systemName: showOther ? "chevron.down" : "chevron.right").font(.caption)
-                                Text("Apps and system (\(store.other.count))")
-                                Spacer()
+                        if showOther {
+                            Card {
+                                Button { showOther = false } label: { Text(otherTitle).contentShape(Rectangle()) }
+                                    .buttonStyle(.plain)
+                            } content: {
+                                PortTable(entries: store.other)
                             }
-                            .foregroundStyle(.secondary).contentShape(Rectangle())
+                        } else {
+                            Button { showOther = true } label: {
+                                Text(otherTitle).font(Mono.font(12, .bold))
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(.leading, 16)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain).frame(height: toggleHeight)
                         }
-                        .buttonStyle(.plain).frame(height: headerHeight)
-                        if showOther { ForEach(store.other) { PortRow(entry: $0) } }
                     }
                 }
-                .padding(.horizontal, 12)
+                .padding(.horizontal, Metrics.margin)
             }
             .frame(height: listHeight)
-            Divider()
-            HStack {
+            DottedRule().padding(.horizontal, Metrics.margin)
+            HStack(spacing: 10) {
                 LoginToggle()
                 Spacer()
                 CopyMarkdownButton(includeOther: showOther)
-                Button("Quit") { NSApp.terminate(nil) }
+                Button("Quit") { NSApp.terminate(nil) }.buttonStyle(RaisedButtonStyle())
             }
-            .padding(.horizontal, 12)
+            .padding(.horizontal, Metrics.margin)
+            .padding(.trailing, 2)
         }
-        .padding(.vertical, 10)
-        .frame(width: 420)
+        .padding(.top, 12)
+        .padding(.bottom, 14)
+        .frame(width: Metrics.width)
+        .foregroundStyle(theme.ink)
+        .background(theme.background)
         .onAppear { store.setMenuOpen(true) }
         .onDisappear { store.setMenuOpen(false) }
     }
@@ -247,9 +348,13 @@ struct PortWatchApp: App {
 
 @main
 enum Main {
-    static func main() {
-        // `--list` and `--markdown` print the current ports and exit, without starting the menu bar app.
+    @MainActor static func main() {
+        // `--list`, `--markdown` and `--snapshot` do one thing and exit, without starting the menu bar app.
         let args = CommandLine.arguments
+        if let flag = args.firstIndex(of: "--snapshot"), flag + 1 < args.count {
+            Snapshot.write(to: args[flag + 1], dark: args.contains("--dark"), demo: args.contains("--demo"))
+            return
+        }
         if args.contains("--list") || args.contains("--markdown") {
             let entries = Scanner.scan()
             let containers = entries.contains { $0.container != nil } ? Scanner.containerUsage() : [:]
