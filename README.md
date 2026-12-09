@@ -6,6 +6,8 @@ A macOS menu bar app that shows which local ports are in use, and by what.
 
 The menu bar shows how many dev ports are listening. Click it for the list.
 
+<p align="center"><img src="assets/screenshot.png" width="480" alt="The PortWatch menu: a card of dev ports with CPU and memory, and a second card for apps and system ports"></p>
+
 ## What it shows
 
 Each row has the port, what owns it, and its CPU and memory use.
@@ -55,6 +57,20 @@ The app binary can also print the current ports and exit:
 /Applications/PortWatch.app/Contents/MacOS/PortWatch --list
 /Applications/PortWatch.app/Contents/MacOS/PortWatch --markdown
 ```
+
+## Design
+
+The menu is set in one monospaced typeface, with bordered cards, dotted shadows and one orange accent. It follows light and dark mode.
+
+The typeface is [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono), bundled under the SIL Open Font License (`Resources/Fonts/OFL.txt`).
+
+To render the menu to an image without opening it:
+
+```sh
+/Applications/PortWatch.app/Contents/MacOS/PortWatch --snapshot menu.png --demo
+```
+
+`--demo` uses made-up ports; leave it out to render your own. Add `--dark` for dark mode.
 
 ## Logo
 
